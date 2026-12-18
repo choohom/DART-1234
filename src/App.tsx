@@ -126,7 +126,6 @@ export default function App() {
         setSheetOptions(newSheetOptions);
         setSheetGids(newGids);
 
-        // If currently selected sheet is no longer present, switch to the first available sheet
         let target = selectedSheet;
         if (!newSheetOptions.includes(selectedSheet)) {
           target = newSheetOptions[0];
@@ -136,12 +135,19 @@ export default function App() {
         await fetchData(target);
 
         alert(`ซิงค์ข้อมูลสำเร็จ! อัปเดตรายชื่อฉบับราคาจาก Google Sheets เรียบร้อยแล้ว (มีทั้งสิ้น ${newSheetOptions.length} ฉบับ)`);
-      } else {
-        alert('ไม่พบข้อมูลชีทราคาใน Google Sheets');
+        setSyncing(false);
+        return;
       }
     } catch (error) {
-      console.error('Sync error:', error);
-      alert('ไม่สามารถซิงค์ข้อมูลจาก Google Sheets ได้ในขณะนี้');
+      console.warn('API sync fallback, refreshing current sheet data:', error);
+    }
+
+    try {
+      await fetchData(selectedSheet);
+      alert('รีเฟรชข้อมูลราคาปัจจุบันสำเร็จ!');
+    } catch (err) {
+      console.error('Refresh error:', err);
+      alert('ไม่สามารถซิงค์ข้อมูลได้ในขณะนี้');
     } finally {
       setSyncing(false);
     }
