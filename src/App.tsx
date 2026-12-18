@@ -19,9 +19,11 @@ import {
   Package,
   Settings2,
   RefreshCw,
-  ChevronDown
+  ChevronDown,
+  FileSpreadsheet
 } from 'lucide-react';
 import Papa from 'papaparse';
+import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { THSarabunNew_normal, THSarabunNew_bold } from "../fonts";
@@ -77,7 +79,7 @@ export default function App() {
   const [showClearConfirm, setShowClearConfirm] = useState(false);
 
   // Selected Sheet State
-  const sheetOptions = [
+  const [sheetOptions, setSheetOptions] = useState<string[]>([
     'ครั้งที่ 5/2569 เริ่มใช้ 9/11/2569',
     'ครั้งที่ 4/2569 เริ่มใช้ 11/8/2569',
     'ครั้งที่ 3/2569 เริ่มใช้ 27/4/2569',
@@ -86,9 +88,9 @@ export default function App() {
     'ครั้งที่ 3/2568 เริ่มใช้ 9/12/2568',
     'ครั้งที่ 2/2568 เริ่มใช้ 5/9/2568',
     'ครั้งที่ 1/2568 เริ่มใช้ 3/3/2568',
-  ];
+  ]);
 
-  const SHEET_GIDS: Record<string, string> = {
+  const [sheetGids, setSheetGids] = useState<Record<string, string>>({
     'ครั้งที่ 5/2569 เริ่มใช้ 9/11/2569': '629811295',
     'ครั้งที่ 4/2569 เริ่มใช้ 11/8/2569': '154012769',
     'ครั้งที่ 3/2569 เริ่มใช้ 27/4/2569': '0',
@@ -97,14 +99,58 @@ export default function App() {
     'ครั้งที่ 3/2568 เริ่มใช้ 9/12/2568': '1688423232',
     'ครั้งที่ 2/2568 เริ่มใช้ 5/9/2568': '1052539521',
     'ครั้งที่ 1/2568 เริ่มใช้ 3/3/2568': '1417798826',
-  };
+  });
 
   const [selectedSheet, setSelectedSheet] = useState<string>('ครั้งที่ 5/2569 เริ่มใช้ 9/11/2569');
+  const [syncing, setSyncing] = useState<boolean>(false);
+
+  const handleSyncSheets = async () => {
+    setSyncing(true);
+    try {
+      const res = await fetch('/api/sheets');
+      if (!res.ok) throw new Error('Failed to sync sheets');
+      const data = await res.json();
+      const fetchedSheets = data.sheets as { name: string; gid: string }[];
+
+      if (fetchedSheets && fetchedSheets.length > 0) {
+        const newSheetOptions: string[] = [];
+        const newGids: Record<string, string> = {};
+
+        fetchedSheets.forEach(s => {
+          if (!newSheetOptions.includes(s.name)) {
+            newSheetOptions.push(s.name);
+          }
+          newGids[s.name] = s.gid;
+        });
+
+        setSheetOptions(newSheetOptions);
+        setSheetGids(newGids);
+
+        // If currently selected sheet is no longer present, switch to the first available sheet
+        let target = selectedSheet;
+        if (!newSheetOptions.includes(selectedSheet)) {
+          target = newSheetOptions[0];
+          setSelectedSheet(target);
+        }
+
+        await fetchData(target);
+
+        alert(`ซิงค์ข้อมูลสำเร็จ! อัปเดตรายชื่อฉบับราคาจาก Google Sheets เรียบร้อยแล้ว (มีทั้งสิ้น ${newSheetOptions.length} ฉบับ)`);
+      } else {
+        alert('ไม่พบข้อมูลชีทราคาใน Google Sheets');
+      }
+    } catch (error) {
+      console.error('Sync error:', error);
+      alert('ไม่สามารถซิงค์ข้อมูลจาก Google Sheets ได้ในขณะนี้');
+    } finally {
+      setSyncing(false);
+    }
+  };
 
   // Fetch data from Google Sheet
   const fetchData = async (sheetName?: string) => {
     const targetSheet = sheetName !== undefined ? sheetName : selectedSheet;
-    const gid = SHEET_GIDS[targetSheet];
+    const gid = sheetGids[targetSheet];
     try {
       setLoading(true);
       setError(null);
@@ -530,6 +576,41 @@ export default function App() {
     saveAs(blob, "ค่าละเมิด1234_PI InnoTech.docx");
   };
 
+  const exportExcelPriceList = () => {
+    try {
+      const dataToExport = materials.map((m, index) => ({
+        'ที่': index + 1,
+        'รหัสพัสดุ': m.id,
+        'คำอธิบาย': m.name,
+        'หน่วย': m.unit,
+        'ชำรุด เป็นเงิน(บาท)': m.priceDamaged,
+        'ไม่ชำรุดนำกลับมาใช้ใหม่ เป็นเงิน(บาท)': m.priceReusable,
+      }));
+
+      const worksheet = XLSX.utils.json_to_sheet(dataToExport);
+      worksheet['!cols'] = [
+        { wch: 6 },
+        { wch: 15 },
+        { wch: 40 },
+        { wch: 10 },
+        { wch: 20 },
+        { wch: 30 },
+      ];
+
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, worksheet, 'ราคาพัสดุ');
+
+      const excelBuffer = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' });
+      const dataBlob = new Blob([excelBuffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;charset=UTF-8' });
+      
+      const safeSheetName = selectedSheet.replace(/[\/\\?%*:|"<>]/g, '_');
+      saveAs(dataBlob, `ราคาพัสดุ_${safeSheetName}.xlsx`);
+    } catch (error) {
+      console.error('Error exporting Excel:', error);
+      alert('เกิดข้อผิดพลาดในการส่งออกไฟล์ Excel');
+    }
+  };
+
   const exportPDF = async () => {
     setExporting(true);
     try {
@@ -884,7 +965,7 @@ export default function App() {
               </p>
               
               {/* Dropdown list for selecting sheet/version directly below "ราคาพัสดุแบบสำเร็จรูป" */}
-              <div className="flex items-center gap-2 pt-1">
+              <div className="flex items-center gap-2 pt-1 flex-wrap">
                 <span className="text-xs font-semibold text-slate-600 shrink-0">
                   เลือกฉบับราคา:
                 </span>
@@ -905,6 +986,25 @@ export default function App() {
                   </select>
                   <ChevronDown className="w-3.5 h-3.5 text-blue-600 absolute right-2 pointer-events-none" />
                 </div>
+
+                <button
+                  onClick={exportExcelPriceList}
+                  className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-lg shadow-sm transition-all cursor-pointer active:scale-95"
+                  title="ส่งออกราคาพัสดุเป็นไฟล์ Excel"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span>Export ราคาพัสดุ (Excel)</span>
+                </button>
+
+                <button
+                  onClick={handleSyncSheets}
+                  disabled={syncing}
+                  className="inline-flex items-center gap-1.5 px-3 py-1 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold rounded-lg shadow-sm transition-all cursor-pointer active:scale-95"
+                  title="ซิงค์รายชื่อชีทราคาล่าสุดจาก Google Sheets"
+                >
+                  <RefreshCw className={cn("w-3.5 h-3.5", syncing && "animate-spin")} />
+                  <span>{syncing ? 'กำลังซิงค์...' : 'Sync Sheets'}</span>
+                </button>
               </div>
             </div>
           </div>
